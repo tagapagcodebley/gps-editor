@@ -1,0 +1,16 @@
+# Build outputs -- regenerate with build_data.py / render_html.py
+editor_data.json
+meta.json
+route_editor.html
+
+# Your own tracks and edits -- personal to whoever's running the tool.
+# The sample track is the one exception, tracked explicitly below.
+data/*
+!data/.gitkeep
+!data/sample_loop.csv
+corrections/*
+!corrections/.gitkeep
+
+__pycache__/
+*.pyc
+.claude/

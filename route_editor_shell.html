@@ -1,0 +1,622 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>GPS Route Editor</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>
+:root {
+  --page: #f9f9f7; --surface-1: #fcfcfb; --surface-2: #ffffff;
+  --text-primary: #0b0b0b; --text-secondary: #52514e; --muted: #898781;
+  --border: rgba(11,11,11,0.10); --grid: #e1e0d9;
+  --s1: #2a78d6; --good: #0ca30c; --warning: #fab219; --critical: #d03b3b;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #0d0d0d; --surface-1: #1a1a19; --surface-2: #202020;
+    --text-primary: #ffffff; --text-secondary: #c3c2b7; --muted: #898781;
+    --border: rgba(255,255,255,0.10); --grid: #2c2c2a;
+    --s1: #3987e5; --good: #0ca30c; --warning: #fab219; --critical: #e66767;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  background: var(--page); color: var(--text-primary);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+.wrap { max-width: 1200px; margin: 0 auto; padding: 28px 20px 60px; }
+h1 { font-size: 22px; font-weight: 800; margin: 0 0 6px; }
+.sub { font-size: 13.5px; color: var(--text-secondary); max-width: 74ch; line-height: 1.55; margin: 0 0 20px; }
+.sub b { color: var(--text-primary); }
+
+.tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+.tab-btn {
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text-secondary);
+  border-radius: 999px; padding: 6px 14px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+}
+.tab-btn[aria-selected="true"] { background: var(--text-primary); color: var(--page); border-color: var(--text-primary); }
+
+.layout { display: grid; grid-template-columns: 1fr 300px; gap: 20px; align-items: start; }
+@media (max-width: 860px) { .layout { grid-template-columns: 1fr; } }
+
+#map { height: 620px; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); }
+
+.panel {
+  background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px;
+  padding: 16px 18px; display: flex; flex-direction: column; gap: 14px;
+}
+.stat { font-size: 12.5px; color: var(--text-secondary); display: flex; justify-content: space-between; }
+.stat b { color: var(--text-primary); }
+.stat.delta b { color: var(--good); }
+
+button.action {
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text-primary);
+  border-radius: 8px; padding: 9px 12px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  width: 100%;
+}
+button.action.primary { background: var(--s1); color: #fff; border-color: var(--s1); }
+button.action:hover { filter: brightness(0.97); }
+
+.anchor-list { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+.anchor-list li {
+  display: flex; align-items: center; justify-content: space-between; font-size: 12px;
+  padding: 4px 6px; border-radius: 6px;
+}
+.anchor-list li:hover { background: var(--surface-2); }
+.anchor-list .rm { border: none; background: none; color: var(--critical); cursor: pointer; font-size: 12px; padding: 0 4px; }
+
+.legend-note { font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>GPS route editor</h1>
+  <p class="sub"><b>Left-click</b> a grey dot to mark/unmark it as a real turn/corner (numbered pin). <b>Right-click</b> a grey dot to delete it outright &mdash; useful for a single bad GPS fix; it's excluded entirely, not just skipped as an anchor. <b>Click a line</b> between two anchors to drop a new draggable pin exactly where you click, then drag it onto the true corner &mdash; this doesn't have to sit on an existing GPS point. Right-click a dragged pin to remove it. A <b style="color:#2a78d6;">solid blue</b> line means every point on that stretch will be pulled onto the straight line between its two anchors (timestamps and logged speed are untouched, only position is adjusted). A <b>dashed grey</b> line means the opposite: the original path there is much longer than a straight line would be, so baking leaves that whole stretch exactly as logged instead of straightening it &mdash; this is what stops a distant pair of anchors from silently flattening a big chunk of the track. Nothing is anchored by default, not even the first/last point of the track, so anything you haven't bracketed with two anchors of your own has no line at all and won't be touched. Nothing loads automatically either &mdash; pick a track below, and if you've saved corrections for it before, load them explicitly rather than have them reappear on their own. Export saves this track's corrections; <code>python build_data.py --bake &lt;name&gt;</code> then turns them into <code>&lt;name&gt;_cleaned.csv</code> next to the raw file &mdash; that's the file downstream tools should read from then on, no matter how it got there. It's only created once: re-running <code>--bake</code> leaves an existing cleaned file alone (hand-edit it directly any time, or drop in your own CSV, and everything downstream just picks up whatever's there) &mdash; pass <code>--force</code> if you actually want to discard it and regenerate from the raw CSV and corrections again.</p>
+
+  <div class="tabs" id="trackTabs"></div>
+  <label class="legend-note" style="display:block; margin: -8px 0 16px;">
+    Or load any CSV directly (not added to the tabs above, just this session):
+    <input type="file" id="csvInput" accept=".csv" style="display:block;margin-top:6px;font-size:11.5px;" />
+  </label>
+
+  <div class="layout">
+    <div>
+      <p class="legend-note" id="emptyHint">No track loaded &mdash; click a tab above, or load a CSV.</p>
+      <div id="map"></div>
+    </div>
+    <div class="panel">
+      <div>
+        <div class="stat"><span>Raw points</span><b class="mono" id="statRaw">–</b></div>
+        <div class="stat"><span>Deleted points</span><b class="mono" id="statDeleted">–</b></div>
+        <div class="stat"><span>Anchors marked</span><b class="mono" id="statAnchors">–</b></div>
+        <div class="stat"><span>Raw distance</span><b class="mono" id="statRawDist">–</b></div>
+        <div class="stat delta"><span>Smoothed distance</span><b class="mono" id="statSmoothDist">–</b></div>
+      </div>
+      <button class="action" id="resetBtn">Clear all anchors</button>
+      <p class="legend-note" id="folderStatus" style="margin:0;">Not connected to corrections/ &mdash; exports will download instead.</p>
+      <button class="action" id="connectBtn">Connect corrections/ folder</button>
+      <button class="action" id="loadSavedBtn">Load saved corrections for this track</button>
+      <button class="action primary" id="exportBtn">Export corrections.json</button>
+      <div>
+        <div class="legend-note" style="margin-bottom:6px;">Anchors (in track order)</div>
+        <ul class="anchor-list" id="anchorList"></ul>
+      </div>
+      <label class="legend-note" style="display:block;">
+        Or load a corrections file from disk:
+        <input type="file" id="loadInput" accept="application/json" style="display:block;margin-top:6px;font-size:11.5px;" />
+      </label>
+    </div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const TRACKS = __DATA_PLACEHOLDER__;
+const META = __META_PLACEHOLDER__;
+
+function haversineM(lat1, lon1, lat2, lon2) {
+  const R = 6371000;
+  const p1 = lat1*Math.PI/180, p2 = lat2*Math.PI/180;
+  const dphi = (lat2-lat1)*Math.PI/180, dlmb = (lon2-lon1)*Math.PI/180;
+  const a = Math.sin(dphi/2)**2 + Math.cos(p1)*Math.cos(p2)*Math.sin(dlmb/2)**2;
+  return 2*R*Math.asin(Math.sqrt(a));
+}
+function rawDistanceKm(pts) {
+  let cum = 0;
+  for (let i=1;i<pts.length;i++) {
+    const dt = Math.max((pts[i][0]-pts[i-1][0]), 0.001);
+    const step = haversineM(pts[i-1][1],pts[i-1][2], pts[i][1],pts[i][2]);
+    if (step/dt <= 15.0) cum += step;
+  }
+  return cum/1000;
+}
+function anchorTime(a, pts) { return a.kind === 'real' ? pts[a.idx][0] : a.t; }
+function anchorLatLon(a, pts) { return a.kind === 'real' ? [pts[a.idx][1], pts[a.idx][2]] : [a.lat, a.lon]; }
+function anchoredDistanceKm(anchors, pts) {
+  let cum = 0;
+  for (let i=1;i<anchors.length;i++) {
+    const [la0,lo0] = anchorLatLon(anchors[i-1],pts), [la1,lo1] = anchorLatLon(anchors[i],pts);
+    cum += haversineM(la0,lo0, la1,lo1);
+  }
+  return cum/1000;
+}
+
+// Same guard build_data.py applies when baking: a stretch only gets
+// straightened if the original path there isn't drastically (>3x) longer
+// than the straight line between its two bracketing anchors. Mirrored here
+// so the line color on the map always matches what baking will actually do.
+const MAX_SMOOTH_RATIO = 3.0;
+function segmentSmoothable(pts, t0, la0, lo0, t1, la1, lo1) {
+  const straight = haversineM(la0, lo0, la1, lo1);
+  if (straight < 1.0) return true;
+  let raw = 0;
+  for (let i=1; i<pts.length; i++) {
+    if (t0 < pts[i][0] && pts[i][0] <= t1) raw += haversineM(pts[i-1][1],pts[i-1][2], pts[i][1],pts[i][2]);
+  }
+  return raw <= straight * MAX_SMOOTH_RATIO;
+}
+
+// ---------- loading an arbitrary CSV (not one of the pre-built tracks) ----------
+function parseCsvRows(text) {
+  const rows = [];
+  let row = [], field = '', inQuotes = false;
+  for (let i=0; i<text.length; i++) {
+    const c = text[i];
+    if (inQuotes) {
+      if (c === '"') { if (text[i+1] === '"') { field += '"'; i++; } else inQuotes = false; }
+      else field += c;
+    } else if (c === '"') inQuotes = true;
+    else if (c === ',') { row.push(field); field = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i+1] === '\n') i++;
+      row.push(field); field = '';
+      if (row.length > 1 || row[0] !== '') rows.push(row);
+      row = [];
+    } else field += c;
+  }
+  if (field !== '' || row.length) { row.push(field); rows.push(row); }
+  return rows;
+}
+function csvToObjects(text) {
+  const rows = parseCsvRows(text);
+  if (!rows.length) return [];
+  const header = rows[0];
+  return rows.slice(1).map(r => { const o = {}; header.forEach((h,i) => o[h] = r[i] ?? ''); return o; });
+}
+// A logger's own timestamp_ms can come back corrupted -- e.g. a spreadsheet
+// tool rounding every row's large integer to the same scientific-notation
+// value on save. Recompute from the ISO `time` string instead of trusting
+// the raw column, mirroring build_data.py's _read_valid_rows -- Date.parse
+// handles the trailing "Z" natively.
+function rowTimestampMs(row) {
+  const parsed = Date.parse(row.time);
+  return Number.isNaN(parsed) ? parseInt(row.timestamp_ms, 10) : parsed;
+}
+// Mirrors build_data.py's _points_and_annotations, including the same
+// glitch-speed filter, so an ad-hoc CSV behaves identically to one that's
+// been dropped into data/ and rebuilt properly.
+function buildPointsAndAnnotations(rawRows) {
+  const rows = rawRows.filter(r => !Number.isNaN(parseFloat(r.lat)) && !Number.isNaN(parseFloat(r.lon)));
+  if (!rows.length) return null;
+  const t0 = rowTimestampMs(rows[0]);
+  const pts = [];
+  let cum = 0, prev = null, prevT = null;
+  for (const row of rows) {
+    const tMs = rowTimestampMs(row);
+    const t = (tMs - t0) / 1000;
+    const lat = parseFloat(row.lat), lon = parseFloat(row.lon);
+    const speed = parseFloat(row.speed) || 0;
+    const ele = parseFloat(row.elevation) || 0;
+    if (prev) {
+      const step = haversineM(prev[0], prev[1], lat, lon);
+      const dt = Math.max((tMs - prevT) / 1000, 0.001);
+      if (step / dt <= 15.0) cum += step;
+    }
+    prev = [lat, lon]; prevT = tMs;
+    pts.push([Math.round(t*10)/10, Math.round(lat*1e6)/1e6, Math.round(lon*1e6)/1e6, Math.round(cum*1e4)/1e4, Math.round(speed*100)/100, Math.round(ele*10)/10]);
+  }
+  const annos = [];
+  for (const row of rows) {
+    const ann = (row.annotation || '').trim();
+    if (!ann) continue;
+    const t = (rowTimestampMs(row) - t0) / 1000;
+    let bi = 0, bd = Infinity;
+    pts.forEach((p,i) => { const dd = Math.abs(p[0]-t); if (dd < bd) { bd = dd; bi = i; } });
+    annos.push({t: Math.round(t*10)/10, lat: parseFloat(row.lat), lon: parseFloat(row.lon), dist: pts[bi][3], text: ann});
+  }
+  return {points: pts, annotations: annos};
+}
+
+let map = null;
+let currentTrack = null;
+let anchors = [];            // ordered array of {kind:'real', idx} | {kind:'synthetic', id, t, lat, lon}
+let deleted = new Set();     // raw point indices excluded entirely
+let synthCounter = 0;
+let rawLayer = null, pointLayer = null, smoothSegLayer = null, anchorMarkerLayer = null;
+
+// ---------- save straight to corrections/, instead of downloading each time ----------
+// Uses the File System Access API: grant this page write access to the
+// corrections/ folder once, and every export overwrites <name>.json in place.
+// Requires Chrome/Edge served over localhost or https -- file:// (plain
+// double-click) doesn't qualify as a secure context, so this quietly falls
+// back to the download flow there.
+const IDB_NAME = 'gps-route-editor', IDB_STORE = 'handles';
+function idbOpen() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(IDB_STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function idbSet(key, val) {
+  const db = await idbOpen();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).put(val, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+async function idbGet(key) {
+  const db = await idbOpen();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, 'readonly');
+    const req = tx.objectStore(IDB_STORE).get(key);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+let correctionsDirHandle = null;
+const folderStatusEl = document.getElementById("folderStatus");
+const connectBtn = document.getElementById("connectBtn");
+function setFolderStatus(text) { folderStatusEl.textContent = text; }
+
+async function connectFolder() {
+  if (!('showDirectoryPicker' in window)) {
+    setFolderStatus("This browser/context doesn't support direct folder access -- exports will download instead.");
+    return;
+  }
+  try {
+    const handle = await window.showDirectoryPicker({id: 'gps-corrections', mode: 'readwrite'});
+    correctionsDirHandle = handle;
+    await idbSet('correctionsDir', handle);
+    connectBtn.textContent = "Reconnect corrections/ folder";
+    setFolderStatus(`Connected to ${handle.name}/ -- exports save straight there.`);
+  } catch (err) {
+    if (err.name !== 'AbortError') setFolderStatus("Couldn't connect: " + err.message);
+  }
+}
+
+async function restoreFolderHandle() {
+  if (!('showDirectoryPicker' in window)) {
+    connectBtn.disabled = true;
+    connectBtn.title = "Needs Chrome or Edge, served over localhost or https -- not plain file://";
+    return;
+  }
+  try {
+    const handle = await idbGet('correctionsDir');
+    if (!handle) return;
+    const perm = await handle.queryPermission({mode: 'readwrite'});
+    if (perm === 'granted') {
+      correctionsDirHandle = handle;
+      connectBtn.textContent = "Reconnect corrections/ folder";
+      setFolderStatus(`Connected to ${handle.name}/ -- exports save straight there.`);
+    } else {
+      setFolderStatus(`Previously connected to ${handle.name}/ -- click Connect to re-grant access.`);
+    }
+  } catch (err) { /* stored handle no longer usable -- ignore, user can reconnect */ }
+}
+
+async function writeCorrectionsFile(name, payload) {
+  const fileHandle = await correctionsDirHandle.getFileHandle(name + ".json", {create: true});
+  const writable = await fileHandle.createWritable();
+  await writable.write(JSON.stringify(payload, null, 2));
+  await writable.close();
+}
+
+function applyLoadedPayload(payload) {
+  deleted = new Set(payload.deleted || []);
+  anchors = (payload.anchors || []).map(a => 'idx' in a
+    ? {kind:'real', idx:a.idx}
+    : {kind:'synthetic', id:'syn'+(synthCounter++), t:a.t, lat:a.lat, lon:a.lon});
+  redraw();
+}
+
+// Explicit only -- never called automatically, so a track never silently
+// reappears with old anchors you weren't expecting.
+async function loadSavedCorrectionsForCurrentTrack() {
+  if (!currentTrack) { setFolderStatus("Load a track first."); return; }
+  if (!correctionsDirHandle) { setFolderStatus("Connect the corrections/ folder first (or use \"load a corrections file from disk\" below)."); return; }
+  try {
+    const fileHandle = await correctionsDirHandle.getFileHandle(currentTrack + ".json");
+    const file = await fileHandle.getFile();
+    applyLoadedPayload(JSON.parse(await file.text()));
+    setFolderStatus(`Loaded saved corrections for ${currentTrack}.`);
+  } catch (err) {
+    setFolderStatus(`No saved corrections found for ${currentTrack} in ${correctionsDirHandle.name}/.`);
+  }
+}
+
+function ensureMap() {
+  if (map) return;
+  map = L.map('map');
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19, attribution: '&copy; OpenStreetMap contributors'
+  }).addTo(map);
+}
+
+function loadTrack(trackId) {
+  currentTrack = trackId;
+  anchors = [];   // no anchors by default -- straightening only happens between anchors you actually place
+  deleted = new Set();
+  document.getElementById("emptyHint").style.display = "none";
+  redraw();
+}
+
+function isAnchorIdx(idx) { return anchors.some(a => a.kind==='real' && a.idx===idx); }
+
+function insertSynthetic(afterArrayIdx, latlng) {
+  const pts = TRACKS[currentTrack].points;
+  const before = anchors[afterArrayIdx], after = anchors[afterArrayIdx+1];
+  const t = (anchorTime(before,pts) + anchorTime(after,pts)) / 2;
+  anchors.splice(afterArrayIdx+1, 0, {kind:'synthetic', id: 'syn'+(synthCounter++), t, lat: latlng.lat, lon: latlng.lng});
+  redraw();
+}
+
+function redraw() {
+  ensureMap();
+  const pts = TRACKS[currentTrack].points;
+
+  if (rawLayer) rawLayer.remove();
+  if (pointLayer) pointLayer.remove();
+  if (smoothSegLayer) smoothSegLayer.remove();
+  if (anchorMarkerLayer) anchorMarkerLayer.remove();
+
+  const liveIdx = pts.map((p,i)=>i).filter(i => !deleted.has(i));
+  rawLayer = L.polyline(liveIdx.map(i=>[pts[i][1],pts[i][2]]), {color:"#898781", weight:2, opacity:0.6}).addTo(map);
+
+  // raw points: left-click toggles anchor, right-click toggles deleted
+  pointLayer = L.layerGroup().addTo(map);
+  pts.forEach((p,i) => {
+    const isDel = deleted.has(i);
+    const isAnchor = !isDel && isAnchorIdx(i);
+    const marker = L.circleMarker([p[1],p[2]], {
+      radius: isDel ? 3 : (isAnchor ? 7 : 3),
+      color: isDel ? "var(--critical)" : (isAnchor ? "#2a78d6" : "#898781"),
+      weight: isAnchor ? 2 : 1,
+      fillColor: isDel ? "var(--critical)" : (isAnchor ? "#2a78d6" : "#ffffff"),
+      fillOpacity: isDel ? 0.35 : (isAnchor ? 1 : 0.7),
+    });
+    marker.on('click', () => {
+      if (isDel) return;
+      const ai = anchors.findIndex(a=>a.kind==='real' && a.idx===i);
+      if (ai >= 0) anchors.splice(ai,1); else {
+        // insert in time order among existing anchors
+        const pos = anchors.findIndex(a => anchorTime(a,pts) > p[0]);
+        anchors.splice(pos<0?anchors.length:pos, 0, {kind:'real', idx:i});
+      }
+      redraw();
+    });
+    marker.on('contextmenu', (e) => {
+      e.originalEvent.preventDefault();
+      if (isDel) deleted.delete(i);
+      else {
+        deleted.add(i);
+        const ai = anchors.findIndex(a=>a.kind==='real' && a.idx===i);
+        if (ai >= 0) anchors.splice(ai,1);
+      }
+      redraw();
+    });
+    marker.addTo(pointLayer);
+  });
+
+  // smoothed preview: one clickable segment per pair of consecutive anchors --
+  // solid blue where it'll actually be straightened, dashed grey where the
+  // gap is too long relative to the straight line and baking will leave it
+  // exactly as logged (see segmentSmoothable).
+  smoothSegLayer = L.layerGroup().addTo(map);
+  for (let i=1;i<anchors.length;i++) {
+    const t0 = anchorTime(anchors[i-1],pts), t1 = anchorTime(anchors[i],pts);
+    const [la0,lo0] = anchorLatLon(anchors[i-1],pts), [la1,lo1] = anchorLatLon(anchors[i],pts);
+    const smoothable = segmentSmoothable(pts, t0, la0, lo0, t1, la1, lo1);
+    const seg = L.polyline([[la0,lo0],[la1,lo1]], smoothable
+      ? {color:"#2a78d6", weight:3, opacity:0.9}
+      : {color:"#898781", weight:3, opacity:0.9, dashArray:"6,5"});
+    seg.bindTooltip(smoothable ? "will be straightened" : "too long vs. a straight line -- left as logged");
+    seg.on('click', (e) => insertSynthetic(i-1, e.latlng));
+    seg.addTo(smoothSegLayer);
+  }
+
+  // synthetic (dragged) anchor markers
+  anchorMarkerLayer = L.layerGroup().addTo(map);
+  anchors.forEach(a => {
+    if (a.kind !== 'synthetic') return;
+    const icon = L.divIcon({
+      className: "", html: '<div style="width:16px;height:16px;background:#eda100;border:2px solid #fff;border-radius:3px;transform:rotate(45deg);box-shadow:0 1px 4px rgba(0,0,0,.4);"></div>',
+      iconSize:[16,16], iconAnchor:[8,8]
+    });
+    const marker = L.marker([a.lat,a.lon], {icon, draggable:true});
+    marker.on('drag', (e) => { a.lat = e.target.getLatLng().lat; a.lon = e.target.getLatLng().lng; redrawSmoothedOnly(); });
+    marker.on('dragend', redraw);
+    marker.on('contextmenu', (e) => {
+      e.originalEvent.preventDefault();
+      anchors = anchors.filter(x => x.id !== a.id);
+      redraw();
+    });
+    marker.addTo(anchorMarkerLayer);
+  });
+
+  map.invalidateSize();
+  if (!map._fitDone || map._fitTrack !== currentTrack) {
+    map.fitBounds(rawLayer.getBounds(), {padding:[24,24]});
+    map._fitDone = true; map._fitTrack = currentTrack;
+  }
+
+  updateStatsAndList();
+}
+
+// lighter refresh used while dragging a synthetic pin, so raw points don't get rebuilt every frame
+function redrawSmoothedOnly() {
+  const pts = TRACKS[currentTrack].points;
+  if (smoothSegLayer) smoothSegLayer.remove();
+  smoothSegLayer = L.layerGroup().addTo(map);
+  for (let i=1;i<anchors.length;i++) {
+    const t0 = anchorTime(anchors[i-1],pts), t1 = anchorTime(anchors[i],pts);
+    const [la0,lo0] = anchorLatLon(anchors[i-1],pts), [la1,lo1] = anchorLatLon(anchors[i],pts);
+    const smoothable = segmentSmoothable(pts, t0, la0, lo0, t1, la1, lo1);
+    const seg = L.polyline([[la0,lo0],[la1,lo1]], smoothable
+      ? {color:"#2a78d6", weight:3, opacity:0.9}
+      : {color:"#898781", weight:3, opacity:0.9, dashArray:"6,5"});
+    seg.bindTooltip(smoothable ? "will be straightened" : "too long vs. a straight line -- left as logged");
+    seg.on('click', (e) => insertSynthetic(i-1, e.latlng));
+    seg.addTo(smoothSegLayer);
+  }
+  updateStatsAndList();
+}
+
+function updateStatsAndList() {
+  const pts = TRACKS[currentTrack].points;
+  document.getElementById("statRaw").textContent = pts.length;
+  document.getElementById("statDeleted").textContent = deleted.size;
+  document.getElementById("statAnchors").textContent = anchors.length;
+  document.getElementById("statRawDist").textContent = rawDistanceKm(pts.filter((p,i)=>!deleted.has(i))).toFixed(2) + " km";
+  document.getElementById("statSmoothDist").textContent = anchoredDistanceKm(anchors, pts).toFixed(2) + " km";
+
+  const list = document.getElementById("anchorList");
+  list.innerHTML = "";
+  anchors.forEach((a,n) => {
+    const li = document.createElement("li");
+    const label = a.kind==='real' ? `point #${a.idx}` : `dropped pin`;
+    li.innerHTML = `<span>${n+1}. ${label}</span>`;
+    const rm = document.createElement("button");
+    rm.className = "rm"; rm.textContent = "remove";
+    rm.addEventListener("click", () => { anchors.splice(n,1); redraw(); });
+    li.appendChild(rm);
+    list.appendChild(li);
+  });
+}
+
+document.getElementById("resetBtn").addEventListener("click", () => {
+  if (!currentTrack) return;
+  anchors = [];
+  deleted = new Set();
+  redraw();
+});
+
+document.getElementById("connectBtn").addEventListener("click", connectFolder);
+document.getElementById("loadSavedBtn").addEventListener("click", loadSavedCorrectionsForCurrentTrack);
+
+document.getElementById("exportBtn").addEventListener("click", async () => {
+  if (!currentTrack) { setFolderStatus("Load a track first."); return; }
+  const exportAnchors = anchors.map(a => a.kind==='real' ? {idx:a.idx} : {t:a.t, lat:a.lat, lon:a.lon});
+  const payload = {track: currentTrack, deleted: [...deleted].sort((a,b)=>a-b), anchors: exportAnchors};
+
+  if (correctionsDirHandle) {
+    try {
+      await writeCorrectionsFile(currentTrack, payload);
+      setFolderStatus(`Saved ${currentTrack}.json to ${correctionsDirHandle.name}/ at ${new Date().toLocaleTimeString()}`);
+      return;
+    } catch (err) {
+      setFolderStatus("Couldn't save directly (" + err.message + ") -- downloaded instead.");
+    }
+  }
+  const blob = new Blob([JSON.stringify(payload, null, 2)], {type:"application/json"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = currentTrack + ".json";
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+});
+
+document.getElementById("loadInput").addEventListener("change", (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  if (!currentTrack) { alert("Load a track first."); e.target.value = ""; return; }
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const payload = JSON.parse(reader.result);
+      const forTrack = payload.track ?? payload.day; // accept older exports that used "day"
+      if (forTrack !== currentTrack) {
+        alert("This file is for " + forTrack + ", but you're currently editing " + currentTrack + ". Switch tabs first.");
+        return;
+      }
+      applyLoadedPayload(payload);
+    } catch (err) {
+      alert("Couldn't read that file: " + err.message);
+    }
+  };
+  reader.readAsText(file);
+  e.target.value = "";
+});
+
+function addAdHocTab(trackId, label) {
+  const host = document.getElementById("trackTabs");
+  const btn = document.createElement("button");
+  btn.className = "tab-btn";
+  btn.title = "Loaded from disk this session -- not one of the pre-built tracks";
+  btn.textContent = "📄 " + label;
+  btn.addEventListener("click", () => {
+    host.querySelectorAll(".tab-btn").forEach(b=>b.setAttribute("aria-selected","false"));
+    btn.setAttribute("aria-selected","true");
+    loadTrack(trackId);
+  });
+  host.querySelectorAll(".tab-btn").forEach(b=>b.setAttribute("aria-selected","false"));
+  btn.setAttribute("aria-selected","true");
+  host.appendChild(btn);
+}
+
+document.getElementById("csvInput").addEventListener("change", (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const baseId = file.name.replace(/\.csv$/i, '');
+
+  // If this filename matches one of the pre-built tracks, just switch to its
+  // real tab instead of creating a look-alike track -- loading it "fresh"
+  // here would otherwise export corrections under a fake id that
+  // build_data.py has no file for, and nothing would ever bake.
+  if (META.some(m => m.id === baseId)) {
+    document.querySelectorAll(".tab-btn").forEach(b=>b.setAttribute("aria-selected", b.textContent.includes(baseId) ? "true" : "false"));
+    loadTrack(baseId);
+    setFolderStatus(`"${file.name}" is already loaded as a tab above -- switched to it instead of making a duplicate.`);
+    e.target.value = "";
+    return;
+  }
+
+  const reader = new FileReader();
+  reader.onload = () => {
+    const data = buildPointsAndAnnotations(csvToObjects(reader.result));
+    if (!data) { alert("Couldn't find any valid GPS rows (need lat/lon/timestamp_ms columns) in that file."); return; }
+    if (!TRACKS[baseId]) addAdHocTab(baseId, file.name);   // reloading the same ad-hoc file refreshes it in place, no duplicate tab
+    TRACKS[baseId] = data;
+    loadTrack(baseId);
+  };
+  reader.readAsText(file);
+  e.target.value = "";
+});
+
+(function renderTabs(){
+  const host = document.getElementById("trackTabs");
+  META.forEach((m,i) => {
+    const btn = document.createElement("button");
+    btn.className = "tab-btn";
+    btn.setAttribute("aria-selected", "false");
+    btn.textContent = m.label;
+    btn.addEventListener("click", () => {
+      host.querySelectorAll(".tab-btn").forEach(b=>b.setAttribute("aria-selected","false"));
+      btn.setAttribute("aria-selected","true");
+      loadTrack(m.id);
+    });
+    host.appendChild(btn);
+  });
+  // nothing loads by default -- pick a tab or load a CSV to start
+  restoreFolderHandle();
+})();
+</script>
+</body>
+</html>
